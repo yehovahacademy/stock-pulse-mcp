@@ -6,10 +6,11 @@ import { z } from "zod";
 import { getPortfolio } from "../tools/portfolio.tools.js";
 import { getWatchlist } from "../tools/watchlist.tools.js";
 import {
-    getStockQuote,
+    getStockQuotes,
     getStockHistory,
-    getMarketSnapshot,
-    getCorporateActions
+    getStockInsights,
+    getNews,
+    getMarketOverview
 } from "../tools/market.tools.js";
 import { registerPortfolioResources } from "../resources/portfolio.resources.js";
 import { STOCKPULSE_SYSTEM_PROMPT } from "../prompts/stockpulse.prompts.js";
@@ -24,7 +25,8 @@ const runTool = async (errorLabel, fn) => {
             content: [
                 {
                     type: "text",
-                    text: JSON.stringify(data, null, 2)
+                    // Compact JSON: indentation would add tokens (and latency) for the model
+                    text: JSON.stringify(data)
                 }
             ]
         };
@@ -67,7 +69,7 @@ export const createServer = () => {
         "get_portfolio",
         {
             title: "Get Portfolio",
-            description: "Retrieve the logged-in user's StockPulse portfolio holdings"
+            description: "Get the user's portfolio: every holding valued at live prices with P&L, weight and today's move, plus totals (invested, current value, overall and today's P&L)"
         },
         async (extra) =>
             runTool("Unable to retrieve portfolio", () => getPortfolio(extra.authInfo?.token))
@@ -79,34 +81,36 @@ export const createServer = () => {
         "get_watchlist",
         {
             title: "Get Watchlist",
-            description: "Retrieve the stocks on the logged-in user's StockPulse watchlist"
+            description: "Get the stocks on the user's watchlist with today's price and change"
         },
         async (extra) =>
             runTool("Unable to retrieve watchlist", () => getWatchlist(extra.authInfo?.token))
     );
 
 
-    // MARKET TOOLS (public market data, no user token needed)
+    // MARKET TOOLS (US stocks via the StockPulse API; public data, no user token needed)
+    const symbolSchema = z.string().min(1).max(20).describe("US stock ticker, e.g. AAPL");
+
     server.registerTool(
-        "get_stock_quote",
+        "get_stock_quotes",
         {
-            title: "Get Stock Quote",
-            description: "Get the latest available trading-day OHLCV record for an NSE stock",
+            title: "Get Stock Quotes",
+            description: "Get the latest price, day change, open/high/low and previous close for one or more US stocks. Pass every symbol you need in one call.",
             inputSchema: {
-                symbol: z.string().describe("NSE stock symbol, e.g. RELIANCE")
+                symbols: z.array(symbolSchema).min(1).max(10).describe("Up to 10 US tickers, e.g. [\"AAPL\", \"MSFT\"]")
             }
         },
-        async ({ symbol }) =>
-            runTool("Unable to retrieve stock quote", () => getStockQuote(symbol))
+        async ({ symbols }) =>
+            runTool("Unable to retrieve stock quotes", () => getStockQuotes(symbols))
     );
 
     server.registerTool(
         "get_stock_history",
         {
             title: "Get Stock History",
-            description: "Get historical OHLCV data for an NSE stock between two dates",
+            description: "Get daily OHLCV price history for a US stock between two dates, with a summary (change %, period high/low)",
             inputSchema: {
-                symbol: z.string().describe("NSE stock symbol, e.g. RELIANCE"),
+                symbol: symbolSchema,
                 from: dateSchema.describe("Start date (YYYY-MM-DD)"),
                 to: dateSchema.describe("End date (YYYY-MM-DD)")
             }
@@ -116,29 +120,38 @@ export const createServer = () => {
     );
 
     server.registerTool(
-        "get_market_snapshot",
+        "get_stock_insights",
         {
-            title: "Get Market Snapshot",
-            description: "Get a snapshot of the NSE market for a given date",
-            inputSchema: {
-                date: dateSchema.describe("Trading date (YYYY-MM-DD)")
-            }
+            title: "Get Company Insights",
+            description: "Get a US company's profile (industry, market cap, IPO), recent analyst buy/hold/sell ratings, and next earnings date",
+            inputSchema: { symbol: symbolSchema }
         },
-        async ({ date }) =>
-            runTool("Unable to retrieve market snapshot", () => getMarketSnapshot(date))
+        async ({ symbol }) =>
+            runTool("Unable to retrieve company insights", () => getStockInsights(symbol))
     );
 
     server.registerTool(
-        "get_corporate_actions",
+        "get_news",
         {
-            title: "Get Corporate Actions",
-            description: "Get corporate actions (dividends, splits, bonuses) for a stock",
+            title: "Get News",
+            description: "Get recent news headlines: general market news, or a specific company's news from the last week when a symbol is given",
             inputSchema: {
-                symbol: z.string().describe("Stock symbol, e.g. RELIANCE")
+                symbol: symbolSchema.optional().describe("US ticker for company news; omit for general market news"),
+                limit: z.number().int().min(1).max(10).optional().describe("How many headlines (default 6)")
             }
         },
-        async ({ symbol }) =>
-            runTool("Unable to retrieve corporate actions", () => getCorporateActions(symbol))
+        async ({ symbol, limit }) =>
+            runTool("Unable to retrieve news", () => getNews(symbol, limit))
+    );
+
+    server.registerTool(
+        "get_market_overview",
+        {
+            title: "Get Market Overview",
+            description: "Get today's prices and moves for a list of popular large-cap US stocks, with the biggest gainers and losers"
+        },
+        async () =>
+            runTool("Unable to retrieve market overview", () => getMarketOverview())
     );
 
 
